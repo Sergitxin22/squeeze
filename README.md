@@ -19,7 +19,7 @@ Squeeze es una aplicación web que permite a los usuarios optimizar recursos web
 - Obtención directa de fuentes web desde Google Fonts
 - Descarga de formatos optimizados (WOFF2, WOFF, TTF)
 - Generación de CSS para incluir en proyectos web
-- Soporte para diferentes pesos de fuente y estilo italic
+- Soporte para diferentes pesos, estilo italic y fuentes variables
 
 ## Tecnologías utilizadas
 
@@ -88,10 +88,10 @@ En Windows, si la instalación de `sharp` falla, asegúrate de tener las depende
 
 1. Ve a la página de fuentes (`/fonts`).
 2. Ingresa el nombre exacto de la fuente de Google Fonts que deseas optimizar.
-3. Selecciona los grosores (weights) que necesites.
-4. Selecciona los grosores (weights) y, si lo necesitas, marca "Incluir italic".
+3. Elige grosores, o marca "Fuente variable" para el eje completo (100–900).
+4. Si lo necesitas, marca "Incluir italic".
 5. Haz clic en "Optimizar".
-6. Descarga un formato concreto o el ZIP. El CSS se copia al portapapeles con el botón "Copiar CSS".
+6. Descarga el archivo, o el ZIP si hay más de uno. El CSS se copia al portapapeles con el botón "Copiar CSS".
 
 ## Endpoints
 
@@ -102,7 +102,9 @@ En Windows, si la instalación de `sharp` falla, asegúrate de tener las depende
   - Entrada: FormData `{ files, format, webpQuality, avifQuality }` (hasta 100 archivos)
   - Salida: ZIP con las imágenes convertidas.
 - `POST /api/optimize-font`
-  - Entrada: JSON `{ family, weights? }`
+  - Entrada: JSON `{ family, weights?, includeItalic?, variable? }`
+- `GET /api/font-info?family=`
+  - Salida: JSON `{ variable: boolean }` según si Google Fonts sirve un eje de grosores.
   - Salida: JSON `{ files: [{ name, type, data(base64), size }], css, summary }`
 
 Por defecto no hay límite de tamaño de archivo (uso local). Si más adelante publicas la app, copia `.env.example` a `.env.local` y define `NEXT_PUBLIC_MAX_FILE_SIZE_MB`, `NEXT_PUBLIC_MAX_BATCH_SIZE_MB` y los `RATE_LIMIT_*`.

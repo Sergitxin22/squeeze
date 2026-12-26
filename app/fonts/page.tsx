@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import JSZip from 'jszip';
 import Header from '../components/Header';
 
@@ -9,6 +9,10 @@ type FontFile = {
     type: string;
     data: string;
     size: number;
+    format?: string;
+    weight?: string;
+    style?: string;
+    variable?: boolean;
 };
 
 const downloadBlob = (blob: Blob, fileName: string) => {
@@ -39,13 +43,60 @@ export default function FontsPage() {
     };
     const [fontCss, setFontCss] = useState('');
     const [includeItalic, setIncludeItalic] = useState(false);
+    const [variable, setVariable] = useState(false);
+    const [supportsVariable, setSupportsVariable] = useState(false);
+    const [checkingVariable, setCheckingVariable] = useState(false);
     const [downloading, setDownloading] = useState(false);
     const [error, setError] = useState('');
     const [cssCopied, setCssCopied] = useState(false);
 
+    useEffect(() => {
+        const family = fontName.trim();
+        if (!family) {
+            setSupportsVariable(false);
+            setVariable(false);
+            setCheckingVariable(false);
+            return;
+        }
+
+        const controller = new AbortController();
+        const timeout = window.setTimeout(async () => {
+            setCheckingVariable(true);
+            try {
+                const res = await fetch(`/api/font-info?family=${encodeURIComponent(family)}`, {
+                    signal: controller.signal,
+                });
+                const data = await res.json();
+                const isVariable = data.variable === true;
+                setSupportsVariable(isVariable);
+                if (!isVariable) {
+                    setVariable(false);
+                }
+                if (typeof data.family === 'string' && data.family && data.family !== family) {
+                    setFontName(data.family);
+                }
+            } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') {
+                    return;
+                }
+                setSupportsVariable(false);
+                setVariable(false);
+            } finally {
+                if (!controller.signal.aborted) {
+                    setCheckingVariable(false);
+                }
+            }
+        }, 400);
+
+        return () => {
+            controller.abort();
+            window.clearTimeout(timeout);
+        };
+    }, [fontName]);
+
     // Descargar y optimizar fuente usando la API
     const handleOptimizeFont = async () => {
-        if (!fontName || selectedWeights.length === 0) return;
+        if (!fontName || (!variable && selectedWeights.length === 0)) return;
         setDownloading(true);
         setFontFiles([]);
         setFontCss('');
@@ -58,6 +109,7 @@ export default function FontsPage() {
                     family: fontName,
                     weights: selectedWeights,
                     includeItalic,
+                    variable: variable && supportsVariable,
                 }),
             });
             const data = await res.json();
@@ -151,7 +203,7 @@ export default function FontsPage() {
                             <button
                                 type="submit"
                                 className="px-4 py-3 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-medium shadow-md transition-all whitespace-nowrap"
-                                disabled={downloading || selectedWeights.length === 0}
+                                disabled={downloading || (!variable && selectedWeights.length === 0)}
                             >
                                 {downloading ? (
                                     <span className="flex items-center">
@@ -165,27 +217,47 @@ export default function FontsPage() {
                             </button>
                         </div>
 
-                        <div>
-                            <p className="text-sm text-slate-400 mb-2">Grosores (Weights):</p>
-                            <div className="flex flex-wrap gap-2">
-                                {availableWeights.map(weight => (
-                                    <button
-                                        key={weight}
-                                        type="button"
-                                        onClick={() => toggleWeight(weight)}
-                                        className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${selectedWeights.includes(weight)
-                                            ? 'bg-indigo-600 text-white border border-indigo-500 shadow-sm'
-                                            : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
-                                            }`}
-                                    >
-                                        {weight === 400 ? '400 (Regular)' : weight === 700 ? '700 (Bold)' : weight}
-                                    </button>
-                                ))}
-                            </div>
-                            {selectedWeights.length === 0 && (
-                                <p className="text-rose-400 text-xs mt-2">Debes seleccionar al menos un grosor.</p>
+                        <div className="flex flex-col gap-4">
+                            {checkingVariable && (
+                                <p className="text-xs text-slate-500">Comprobando si Google Fonts tiene versión variable…</p>
                             )}
-                            <div className="mt-3">
+
+                            {supportsVariable && (
+                                <div>
+                                    <p className="text-sm text-slate-400 mb-2">Tipo:</p>
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setVariable(false)}
+                                            aria-pressed={!variable}
+                                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${!variable
+                                                ? 'bg-indigo-600 text-white border border-indigo-500 shadow-sm'
+                                                : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
+                                                }`}
+                                        >
+                                            Estática
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setVariable(true)}
+                                            aria-pressed={variable}
+                                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${variable
+                                                ? 'bg-indigo-600 text-white border border-indigo-500 shadow-sm'
+                                                : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
+                                                }`}
+                                        >
+                                            Variable
+                                        </button>
+                                    </div>
+                                    {variable && (
+                                        <p className="text-xs text-slate-500 mt-2">
+                                            Un archivo cubre todos los grosores (eje 100–900). Solo se incluyen los formatos que Google sirva como variable.
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+
+                            <div>
                                 <p className="text-sm text-slate-400 mb-2">Estilo:</p>
                                 <button
                                     type="button"
@@ -199,6 +271,30 @@ export default function FontsPage() {
                                     Incluir italic (cursiva)
                                 </button>
                             </div>
+
+                            {!variable && (
+                                <div>
+                                    <p className="text-sm text-slate-400 mb-2">Grosores (Weights):</p>
+                                    <div className="flex flex-wrap gap-2">
+                                        {availableWeights.map(weight => (
+                                            <button
+                                                key={weight}
+                                                type="button"
+                                                onClick={() => toggleWeight(weight)}
+                                                className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${selectedWeights.includes(weight)
+                                                    ? 'bg-indigo-600 text-white border border-indigo-500 shadow-sm'
+                                                    : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
+                                                    }`}
+                                            >
+                                                {weight === 400 ? '400 (Regular)' : weight === 700 ? '700 (Bold)' : weight}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    {selectedWeights.length === 0 && (
+                                        <p className="text-rose-400 text-xs mt-2">Debes seleccionar al menos un grosor.</p>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     </form>
 
@@ -210,11 +306,9 @@ export default function FontsPage() {
 
                             <div className="flex gap-3 mb-6 flex-wrap bg-slate-800/50 p-4 rounded-lg">
                                 {fontFiles.map(file => {
-                                    const ext = file.name.split('.').pop()?.toUpperCase() || '';
-                                    const nameParts = file.name.replace(/\.[^/.]+$/, '').split('-');
-                                    const weight = nameParts[nameParts.length - 1] || '400';
-                                    const style = nameParts[nameParts.length - 2] || 'normal';
-                                    const styleLabel = style === 'italic' ? ' italic' : '';
+                                    const ext = (file.format || file.name.split('.').pop() || '').toUpperCase();
+                                    const styleLabel = file.style === 'italic' ? ' italic' : '';
+                                    const weightLabel = file.variable ? 'variable' : (file.weight || '400');
 
                                     return (
                                         <button
@@ -225,12 +319,13 @@ export default function FontsPage() {
                                             <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-indigo-400" viewBox="0 0 20 20" fill="currentColor">
                                                 <path fillRule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clipRule="evenodd" />
                                             </svg>
-                                            {ext} - {weight}{styleLabel}
+                                            {ext} - {weightLabel}{styleLabel}
                                         </button>
                                     );
                                 })}
                             </div>
 
+                            {fontFiles.length > 1 && (
                             <button
                                 onClick={downloadAllFiles}
                                 disabled={packingZip}
@@ -241,6 +336,7 @@ export default function FontsPage() {
                                 </svg>
                                 {packingZip ? 'Preparando ZIP...' : 'Descargar ZIP'}
                             </button>
+                            )}
                         </div>
                     )}
 

@@ -132,3 +132,7 @@ export function parseFontWeights(value: unknown): number[] {
 export function parseIncludeItalic(value: unknown): boolean {
     return value === true;
 }
+
+export function parseVariable(value: unknown): boolean {
+    return value === true;
+}

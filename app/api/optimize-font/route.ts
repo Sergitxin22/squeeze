@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
-import { downloadGoogleFont } from '../../../utils/fontOptimizer';
+import { downloadGoogleFont, resolveGoogleFontFamily } from '../../../utils/fontOptimizer';
 import {
     checkRateLimit,
     parseFontFamily,
     parseFontWeights,
     parseIncludeItalic,
+    parseVariable,
 } from '../../../utils/apiGuards';
 
 export const runtime = 'nodejs';
@@ -25,38 +26,50 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'JSON no valido' }, { status: 400 });
     }
 
-    const payload = body as { family?: unknown; weights?: unknown; includeItalic?: unknown; ital?: unknown };
+    const payload = body as {
+        family?: unknown;
+        weights?: unknown;
+        includeItalic?: unknown;
+        ital?: unknown;
+        variable?: unknown;
+    };
     const family = parseFontFamily(payload.family);
     const weights = parseFontWeights(payload.weights);
     const includeItalic = parseIncludeItalic(payload.includeItalic ?? payload.ital);
+    const variable = parseVariable(payload.variable);
 
     if (!family) {
         return NextResponse.json({ error: 'Nombre de fuente no valido' }, { status: 400 });
     }
 
-    if (weights.length === 0) {
+    const resolvedFamily = await resolveGoogleFontFamily(family);
+    if (!resolvedFamily) {
+        return NextResponse.json({ error: `La fuente "${family}" no ha sido encontrada. Verifica que el nombre sea exacto y que esté disponible en Google Fonts.` }, { status: 404 });
+    }
+
+    if (!variable && weights.length === 0) {
         return NextResponse.json({ error: 'Selecciona al menos un grosor valido' }, { status: 400 });
     }
+
+    const downloadWeights = variable ? (weights.length > 0 ? weights : [400]) : weights;
 
     const tempDir = path.join(os.tmpdir(), `font-opt-${Date.now()}-${crypto.randomUUID()}`);
 
     try {
         fs.mkdirSync(tempDir, { recursive: true });
 
-        await downloadGoogleFont(family, weights, tempDir, includeItalic);
+        const downloaded = await downloadGoogleFont(resolvedFamily, downloadWeights, tempDir, includeItalic, variable);
 
-        const filesInDir = fs.readdirSync(tempDir);
-        const files = filesInDir.map((fileName) => {
-            const filePath = path.join(tempDir, fileName);
-            const buffer = fs.readFileSync(filePath);
-            const ext = path.extname(fileName).slice(1);
-            return {
-                name: fileName,
-                type: `font/${ext}`,
-                data: buffer.toString('base64'),
-                size: buffer.length,
-            };
-        });
+        const files = downloaded.map((file) => ({
+            name: file.filename,
+            type: `font/${file.format}`,
+            data: file.buffer.toString('base64'),
+            size: file.buffer.length,
+            format: file.format,
+            weight: file.weight,
+            style: file.style,
+            variable: file.variable,
+        }));
 
         const filesByType = { ttf: 0, woff: 0, woff2: 0 };
         for (const file of files) {
@@ -71,25 +84,20 @@ export async function POST(request: NextRequest) {
         };
 
         const cssBlocks: string[] = [];
-        const filesByWeightAndStyle: { [key: string]: typeof files } = {};
-        for (const file of files) {
-            const parts = file.name.replace(/\.[^/.]+$/, '').split('-');
-            const weight = parts.pop() || '400';
-            const style = parts.pop() || 'normal';
-            const key = `${style}-${weight}`;
-            if (!filesByWeightAndStyle[key]) filesByWeightAndStyle[key] = [];
-            filesByWeightAndStyle[key].push(file);
+        const filesByGroup: { [key: string]: typeof downloaded } = {};
+        for (const file of downloaded) {
+            const key = `${file.style}|${file.weight}|${file.unicodeRange || ''}`;
+            if (!filesByGroup[key]) filesByGroup[key] = [];
+            filesByGroup[key].push(file);
         }
 
-        for (const key of Object.keys(filesByWeightAndStyle)) {
-            const groupFiles = filesByWeightAndStyle[key];
-            const [style, weight] = key.split('-');
+        for (const key of Object.keys(filesByGroup)) {
+            const groupFiles = filesByGroup[key];
+            const { style, weight, unicodeRange, variable: isVariable } = groupFiles[0];
 
             groupFiles.sort((a, b) => {
-                const extA = path.extname(a.name).slice(1);
-                const extB = path.extname(b.name).slice(1);
                 const order = { woff2: 1, woff: 2, ttf: 3 };
-                return (order[extA as keyof typeof order] || 3) - (order[extB as keyof typeof order] || 3);
+                return (order[a.format as keyof typeof order] || 3) - (order[b.format as keyof typeof order] || 3);
             });
 
             const weightNames: Record<string, string> = {
@@ -103,26 +111,31 @@ export async function POST(request: NextRequest) {
                 '800': 'ExtraBold',
                 '900': 'Black',
             };
-            const weightName = weightNames[weight] || 'Regular';
+            const weightName = isVariable ? 'Variable' : (weightNames[weight] || 'Regular');
             const styleLabel = style === 'italic' ? ' Italic' : '';
 
-            const srcLines = [
-                `local("${family}")`,
-                `local("${family} ${weightName}${styleLabel}")`,
-                `local("${family.replace(/\s+/g, '')}-${weightName}${styleLabel.trim()}")`,
-                ...groupFiles.map((file) => {
-                    const ext = path.extname(file.name).slice(1);
-                    const format = formatMap[ext] || ext;
-                    return `url("./${file.name}") format("${format}")`;
-                }),
-            ];
+            const fileSrc = groupFiles.map((file) => {
+                const cssFormat = formatMap[file.format] || file.format;
+                return `url("./${file.filename}") format("${cssFormat}")`;
+            });
+
+            const srcLines = isVariable
+                ? fileSrc
+                : [
+                    `local("${resolvedFamily}")`,
+                    `local("${resolvedFamily} ${weightName}${styleLabel}")`,
+                    `local("${resolvedFamily.replace(/\s+/g, '')}-${weightName}${styleLabel.trim()}")`,
+                    ...fileSrc,
+                ];
+
+            const unicodeLine = unicodeRange ? `\n    unicode-range: ${unicodeRange};` : '';
 
             cssBlocks.push(`@font-face {
-    font-family: "${family}";
+    font-family: "${resolvedFamily}";
     src: ${srcLines.join(',\n        ')};
     font-weight: ${weight};
     font-style: ${style};
-    font-display: swap;
+    font-display: swap;${unicodeLine}
 }`);
         }
 
